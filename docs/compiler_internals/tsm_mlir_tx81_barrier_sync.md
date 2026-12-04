@@ -332,8 +332,15 @@ tx81.wdma1d
 
 ### 5.5 配置与可观测性
 
-- pass 总是插入 barrier，不再提供 `analysis-only` 模式：报告在任何
-  时候都会打印，`--verbose` 只增加逐 op 的引擎与 SPM 区间明细；
+- pass 总是插入 barrier，不再提供 `analysis-only` 模式：报告受
+  **debug 级别**控制，只有 `debug=true` 时才打印（`--verbose` 在此之上
+  增加逐 op 的引擎与 SPM 区间明细）。默认 pipeline 由
+  `device_passes()` 按 TileLang 日志级别决定：`tilelang.set_log_level("DEBUG")`
+  时传 `debug=true`，默认 INFO 下完全静默。手工调用时为
+  `--tx81-insert-barrier=debug=true`；
+  - 注：本仓库 LLVM 为 Release（assertions OFF，`-DNDEBUG`），
+    `-debug`/`-debug-only` 未注册且 `LLVM_DEBUG` 被编译掉，因此用 pass
+    option 承载同样的语义；
 - `--gather-scatter-async=true`：表示 `tx81.gatherscatter` 会 lower 到
   `__GatherScatterAsync`，此时保留 gap barrier。默认 pipeline 打开它
   （异步入口是默认，见 P4）；同步入口（`TSM_ASYNC_GATHER_SCATTER=0`）
@@ -456,7 +463,7 @@ P1 已落地，`--tx81-insert-barrier` 注册在 `tsm-opt`：
   pipeline，需要显式调用）；
 - 选项（P1 当时）：`--analysis-only`（默认 true）、`--verbose`（逐 op
   打印引擎与 SPM 区间）；`analysis-only` 在 P4 后已移除，pass 现在总是
-  插入，报告始终打印；
+  插入，报告只在 `debug=true`（TileLang DEBUG 日志级别）时打印；
 - 输出：每个函数一行汇总
   `func @kernel: data=... gap=... gap-syncs=... ddr-syncs=... unknown=... existing-barriers=...`，
   以及每条建议同步点的 `gap-sync:` / `ddr-sync:` 行；
@@ -530,8 +537,8 @@ P3 把 barrier 插入迁到统一的 pass 并接入默认 pipeline：
     barrier（K64 缺口）；
   - `channel_norm`/`dechannel_norm` 内部始终异步，始终按缺口处理。
   因此 barrier 只出现在确实需要同步的指令之间，符合文档原则。
-- `analysis-only` 选项已移除：pass 总是插入，报告始终打印，`--verbose`
-  只增加逐 op 明细。
+- `analysis-only` 选项已移除：pass 总是插入，报告改为只在 `debug=true`
+  （TileLang DEBUG 日志级别）时打印，`--verbose` 只增加逐 op 明细。
 - 设备 24 结果：
   - 小范围：reduce（inner-axis gather）、K=128（channel norm）、N=128
     （dechannel），每个用例 5 次重复、每次 3 次执行：15/15 PASS，无 hang；

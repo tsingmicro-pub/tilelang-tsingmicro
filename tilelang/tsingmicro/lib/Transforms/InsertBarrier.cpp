@@ -28,6 +28,9 @@
 // report: P1 measures what a barrier-free IR would need, so the hand-placed
 // barriers can be removed in P3.
 //
+// The report is printed only with the `debug` pass option; the default
+// pipeline sets it when TileLang logging is at DEBUG.
+//
 //===----------------------------------------------------------------------===//
 
 #include "tx81/Transforms/InsertBarrier.h"
@@ -124,6 +127,7 @@ struct PendingState {
 };
 
 struct BarrierOptions {
+  bool debug;
   bool verbose;
   bool gatherScatterAsync;
   bool minimalSync;
@@ -131,6 +135,17 @@ struct BarrierOptions {
   bool skipGapSyncBeforeNe;
   bool skipGapSyncBeforeDma;
 };
+
+// Stream for the diagnostic hazard report: stderr when the pass runs at the
+// TileLang DEBUG log level (pass option `debug`), a null sink otherwise. The
+// LLVM/MLIR `-debug-only` channel is compiled out of this Release toolchain
+// (NDEBUG), so the switch is an explicit pass option instead.
+llvm::raw_ostream &debugReportStream(const BarrierOptions &opt) {
+  static llvm::raw_null_ostream sink;
+  if (opt.debug)
+    return llvm::errs();
+  return sink;
+}
 
 void analyzeBlock(Block &block, PendingState &state, FuncReport &report,
                   const BarrierOptions &opt) {
@@ -208,12 +223,13 @@ void analyzeBlock(Block &block, PendingState &state, FuncReport &report,
 
     ++report.dataOps;
     if (verbose) {
-      llvm::errs() << "[tx81-barrier]   op " << op.getName()
-                   << " engine=" << engineName(info.engine) << " spm=[";
+      llvm::raw_ostream &os = debugReportStream(opt);
+      os << "[tx81-barrier]   op " << op.getName()
+         << " engine=" << engineName(info.engine) << " spm=[";
       for (const Access &access : info.spm)
-        llvm::errs() << access.addr << "+" << access.bytes
-                     << (access.write ? "W " : "R ");
-      llvm::errs() << "]\n";
+        os << access.addr << "+" << access.bytes
+           << (access.write ? "W " : "R ");
+      os << "]\n";
     }
 
     // RISC-V CPU access: it bypasses the NCC queues, so only an overlap
@@ -221,8 +237,9 @@ void analyzeBlock(Block &block, PendingState &state, FuncReport &report,
     // proceed concurrently (supported by dev_dbg/barrier/probe_cpu_disjoint).
     if (info.cpu) {
       if (isa<LLVM::StoreOp>(&op))
-        llvm::errs() << "[tx81-barrier]   cpu-store: SPM store from the "
-                        "RISC-V CPU is not coherent with CT/DMA (K28)\n";
+        debugReportStream(opt)
+            << "[tx81-barrier]   cpu-store: SPM store from the "
+               "RISC-V CPU is not coherent with CT/DMA (K28)\n";
       // A CPU memory op whose address cannot be resolved is treated as
       // possibly aliasing every pending write. A pending gap op's write
       // counts too: R2 drains the async gather-scatter only at the next data
@@ -249,12 +266,12 @@ void analyzeBlock(Block &block, PendingState &state, FuncReport &report,
       if (conflict) {
         ++report.cpuSyncs;
         report.syncPoints.push_back(&op);
-        llvm::errs() << "[tx81-barrier]   cpu-sync: " << op.getName()
-                     << (info.unknownCpu
-                             ? " has an unresolved SPM address; assuming "
-                               "it aliases the pending writes\n"
-                             : " reads SPM a pending engine write may "
-                               "still own\n");
+        debugReportStream(opt)
+            << "[tx81-barrier]   cpu-sync: " << op.getName()
+            << (info.unknownCpu ? " has an unresolved SPM address; assuming "
+                                  "it aliases the pending writes\n"
+                                : " reads SPM a pending engine write may "
+                                  "still own\n");
         drain();
       }
       continue;
@@ -265,8 +282,9 @@ void analyzeBlock(Block &block, PendingState &state, FuncReport &report,
       if (llvm::is_contained(pendingDdr, origin)) {
         ++report.ddrSyncs;
         report.syncPoints.push_back(&op);
-        llvm::errs() << "[tx81-barrier]   ddr-sync: " << op.getName()
-                     << " reads a DDR base written by a pending WDMA\n";
+        debugReportStream(opt)
+            << "[tx81-barrier]   ddr-sync: " << op.getName()
+            << " reads a DDR base written by a pending WDMA\n";
         pendingDdr.clear();
       }
     }
@@ -297,8 +315,9 @@ void analyzeBlock(Block &block, PendingState &state, FuncReport &report,
       if (needsProducerSync && !skipProducerSync) {
         ++report.producerSyncs;
         report.syncPoints.push_back(&op);
-        llvm::errs() << "[tx81-barrier]   producer-sync: " << op.getName()
-                     << " reads a pending GEMM write\n";
+        debugReportStream(opt)
+            << "[tx81-barrier]   producer-sync: " << op.getName()
+            << " reads a pending GEMM write\n";
         pendingNeWrites.clear();
       }
       // Consecutive gap ops share one barrier and may overlap on the
@@ -322,8 +341,9 @@ void analyzeBlock(Block &block, PendingState &state, FuncReport &report,
       if (aliasesPendingGap) {
         ++report.gapAliasSyncs;
         report.syncPoints.push_back(&op);
-        llvm::errs() << "[tx81-barrier]   gap-alias-sync: " << op.getName()
-                     << " (aliases pending " << pendingGap->getName() << ")\n";
+        debugReportStream(opt)
+            << "[tx81-barrier]   gap-alias-sync: " << op.getName()
+            << " (aliases pending " << pendingGap->getName() << ")\n";
         pendingGapAccesses.clear();
         pendingNeWrites.clear();
         pendingSpmWrites.clear();
@@ -369,8 +389,8 @@ void analyzeBlock(Block &block, PendingState &state, FuncReport &report,
       }
       ++report.gapSyncs;
       report.syncPoints.push_back(&op);
-      llvm::errs() << "[tx81-barrier]   gap-sync: " << op.getName()
-                   << " (after " << pendingGap->getName() << ")\n";
+      debugReportStream(opt) << "[tx81-barrier]   gap-sync: " << op.getName()
+                             << " (after " << pendingGap->getName() << ")\n";
       pendingGap = nullptr;
       pendingGapAccesses.clear();
     }
@@ -394,8 +414,9 @@ FuncReport analyzeFunc(func::FuncOp func, const BarrierOptions &opt) {
   for (Block &block : func.getBody())
     analyzeBlock(block, state, report, opt);
   if (state.gap)
-    llvm::errs() << "[tx81-barrier]   gap-end: " << state.gap->getName()
-                 << " has no later data op in this function\n";
+    debugReportStream(opt) << "[tx81-barrier]   gap-end: "
+                           << state.gap->getName()
+                           << " has no later data op in this function\n";
   return report;
 }
 
@@ -432,15 +453,21 @@ public:
     return "Analyze TX81 memory hazards and insert barrier ops";
   }
 
-  void runOnOperation() override { reportModule(getOperation()); }
+  void runOnOperation() override { analyzeAndInsertModule(getOperation()); }
 
 private:
-  void reportFunc(func::FuncOp func);
-  void reportModule(ModuleOp module);
+  void analyzeAndInsertFunc(func::FuncOp func);
+  void analyzeAndInsertModule(ModuleOp module);
 
 public:
+  Option<bool> debug{
+      *this, "debug",
+      llvm::cl::desc("Print the hazard report; enabled by the TileLang "
+                     "DEBUG log level"),
+      llvm::cl::init(false)};
   Option<bool> verbose{*this, "verbose",
-                       llvm::cl::desc("Print per-op engine and accesses"),
+                       llvm::cl::desc("Print per-op engine and accesses "
+                                      "(requires debug)"),
                        llvm::cl::init(false)};
   Option<bool> skipGapSyncBeforeDma{
       *this, "skip-gap-sync-before-dma",
@@ -469,33 +496,38 @@ public:
       llvm::cl::init(false)};
 };
 
-void Tx81InsertBarrierPass::reportFunc(func::FuncOp func) {
+void Tx81InsertBarrierPass::analyzeAndInsertFunc(func::FuncOp func) {
   if (func.isExternal())
     return;
 
-  BarrierOptions options{
-      verbose,          gatherScatterAsync,  minimalSync,
-      skipProducerSync, skipGapSyncBeforeNe, skipGapSyncBeforeDma};
-  FuncReport report = analyzeFunc(func, options);
+  BarrierOptions opt{debug,
+                     verbose,
+                     gatherScatterAsync,
+                     minimalSync,
+                     skipProducerSync,
+                     skipGapSyncBeforeNe,
+                     skipGapSyncBeforeDma};
+  FuncReport report = analyzeFunc(func, opt);
   int64_t inserted = insertBarriers(func, report.syncPoints);
 
-  llvm::errs() << "[tx81-barrier] func @" << func.getSymName()
-               << ": data=" << report.dataOps << " gap=" << report.gapProducers
-               << " gap-syncs=" << report.gapSyncs
-               << " gap-alias-syncs=" << report.gapAliasSyncs
-               << " producer-syncs=" << report.producerSyncs
-               << " cpu-syncs=" << report.cpuSyncs
-               << " ddr-syncs=" << report.ddrSyncs
-               << " unknown=" << report.unknown
-               << " loop-syncs=" << report.loopSyncs
-               << " branch-syncs=" << report.branchSyncs
-               << " existing-barriers=" << report.existingBarriers
-               << " inserted=" << inserted << "\n";
+  debugReportStream(opt) << "[tx81-barrier] func @" << func.getSymName()
+                         << ": data=" << report.dataOps
+                         << " gap=" << report.gapProducers
+                         << " gap-syncs=" << report.gapSyncs
+                         << " gap-alias-syncs=" << report.gapAliasSyncs
+                         << " producer-syncs=" << report.producerSyncs
+                         << " cpu-syncs=" << report.cpuSyncs
+                         << " ddr-syncs=" << report.ddrSyncs
+                         << " unknown=" << report.unknown
+                         << " loop-syncs=" << report.loopSyncs
+                         << " branch-syncs=" << report.branchSyncs
+                         << " existing-barriers=" << report.existingBarriers
+                         << " inserted=" << inserted << "\n";
 }
 
-void Tx81InsertBarrierPass::reportModule(ModuleOp module) {
+void Tx81InsertBarrierPass::analyzeAndInsertModule(ModuleOp module) {
   for (func::FuncOp func : module.getOps<func::FuncOp>())
-    reportFunc(func);
+    analyzeAndInsertFunc(func);
 }
 
 } // namespace

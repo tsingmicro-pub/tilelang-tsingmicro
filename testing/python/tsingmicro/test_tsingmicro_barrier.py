@@ -29,12 +29,25 @@ def _tsm_opt() -> Path | None:
     return None
 
 
-def _analyze(tmp_path: Path, kernel, barrier_pass: str = "--tx81-insert-barrier"):
+def _with_debug(barrier_pass: str) -> str:
+    """Append the pass's debug option, which prints the report under test."""
+    return barrier_pass + (" debug=true" if "=" in barrier_pass else "=debug=true")
+
+
+def _analyze(
+    tmp_path: Path,
+    kernel,
+    barrier_pass: str = "--tx81-insert-barrier",
+    *,
+    debug: bool = True,
+):
     tool = _tsm_opt()
     if tool is None:
         pytest.skip("tsm-opt not built; run ./build_tsm_mlir.sh (full build)")
     source = tmp_path / f"{kernel.attrs['global_symbol']}.mlir"
     source.write_text(emit_prim_func(kernel))
+    if debug:
+        barrier_pass = _with_debug(barrier_pass)
     return subprocess.run(
         [str(tool), str(source), "--xta-spm-allocate", "--xta-to-tx81", barrier_pass],
         capture_output=True,
@@ -206,6 +219,14 @@ def test_barrier_async_gatherscatter_requires_sync(tmp_path):
     assert result.stdout.count("tx81.barrier") == 1
 
 
+def test_barrier_report_is_debug_only(tmp_path):
+    # The hazard report is diagnostic output: a normal compile must stay quiet,
+    # and only the pass's debug option enables it.
+    result = _analyze(tmp_path, elementwise_kernel, debug=False)
+    assert result.returncode == 0, result.stderr
+    assert "[tx81-barrier]" not in result.stderr
+
+
 def test_barrier_elementwise_has_no_hazard(tmp_path):
     result = _analyze(tmp_path, elementwise_kernel)
     assert result.returncode == 0, result.stderr
@@ -274,6 +295,26 @@ def test_device_passes_default_to_async_gather_scatter(monkeypatch):
     assert all("async-gather-scatter" not in pass_arg for pass_arg in sync)
 
 
+def test_device_passes_enable_barrier_report_at_debug():
+    # The pass list is the only channel into the MLIR pipeline, so the barrier
+    # report follows the TileLang log level: DEBUG passes debug=true, the
+    # default INFO level leaves it off.
+    import logging
+
+    from tilelang.tsingmicro.codegen import device_passes
+
+    logger = logging.getLogger("tilelang")
+    original = logger.level
+    try:
+        logger.setLevel(logging.INFO)
+        assert not any("debug=true" in value for value in device_passes())
+        logger.setLevel(logging.DEBUG)
+        barrier = next(value for value in device_passes() if value.startswith("--tx81-insert-barrier"))
+        assert "debug=true" in barrier
+    finally:
+        logger.setLevel(original)
+
+
 def test_device_passes_always_include_barrier():
     # The barrier pass owns the channel-norm/gather-scatter barriers; no
     # caller may build a reduced list (the old adapter fallback did).
@@ -317,7 +358,7 @@ def test_barrier_insertion_is_idempotent(tmp_path):
     source.write_text(first.stdout)
     tool = _tsm_opt()
     second = subprocess.run(
-        [str(tool), str(source), "--tx81-insert-barrier"],
+        [str(tool), str(source), "--tx81-insert-barrier=debug=true"],
         capture_output=True,
         text=True,
     )

@@ -349,8 +349,9 @@ data entry except the synchronous `__GatherScatter` enqueues its command and
 returns without waiting; only `__GatherScatter` and `__Barrier` wait
 (`RcsWaitfinish`). The gap rule is therefore skipped only for the
 synchronous gather-scatter entry; pass `--gather-scatter-async=true` when the
-lowering uses the async entry. The hazard report is always printed
-(`--verbose` adds per-op detail). The semantic barriers stay in the
+lowering uses the async entry. The hazard report is diagnostic output:
+it is printed only with the `debug` pass option, which the default pipeline
+sets when TileLang logging is at DEBUG (`--verbose` adds per-op detail). The semantic barriers stay in the
 lowering: `T.sync_threads()`, the atomic critical section, and the
 global-fill staging.
 

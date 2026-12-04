@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import TYPE_CHECKING
 
@@ -23,6 +24,18 @@ _ARTIFACTS: dict[str, object] = {}
 ARTIFACT_KEY = "kernel"
 
 
+def _debug_logging_enabled() -> bool:
+    """Return whether the TileLang log level is DEBUG.
+
+    The barrier pass prints its hazard report only at DEBUG. The pass list is
+    the only channel into the MLIR pipeline, so the level is resolved here
+    rather than read inside the pass (the debug print APIs are compiled out of
+    the Release LLVM).
+    """
+
+    return logging.getLogger("tilelang").isEnabledFor(logging.DEBUG)
+
+
 def device_passes(async_mode: bool | None = None, prepacked: list[int] | None = None) -> tuple[str, ...]:
     """Return the single TX81 device pass list for JIT dialect lowering.
 
@@ -36,7 +49,9 @@ def device_passes(async_mode: bool | None = None, prepacked: list[int] | None = 
     barriers that the hardware ordering does not cover.
 
     The barrier pass and the gather-scatter lowering must agree on the async
-    mode, so both options are derived from one flag here.
+    mode, so both options are derived from one flag here. The barrier report
+    is diagnostic only: it is enabled when TileLang logging is at DEBUG
+    (``tilelang.set_log_level("DEBUG")``) and stays silent otherwise.
     """
 
     if async_mode is None:
@@ -50,6 +65,8 @@ def device_passes(async_mode: bool | None = None, prepacked: list[int] | None = 
     if async_mode:
         barrier_options.append("gather-scatter-async=true")
         tx81_to_llvm += "=async-gather-scatter=true"
+    if _debug_logging_enabled():
+        barrier_options.append("debug=true")
     # Experimental barrier policy, keyed by TSM_BARRIER_MODE:
     #   full        - every rule (default)
     #   no-producer - skip the GEMM -> gap-op read wait (A)
