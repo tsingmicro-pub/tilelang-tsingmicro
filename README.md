@@ -209,6 +209,8 @@ python3 examples/tileops_tsm/quickstart.py
 
 ## Architecture (short)
 
+![TileLang × TsingMicro TX81 software architecture](./images/tx81-architecture.png)
+
 ```text
 TileLang / TIRX
     -> xta  (backend-neutral tile MLIR)
